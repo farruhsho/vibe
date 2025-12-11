@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:firebase_core/firebase_core.dart';
 
 class LoginScreen extends StatefulWidget {
   const LoginScreen({super.key});
@@ -43,7 +44,7 @@ class _LoginScreenState extends State<LoginScreen> {
           password: _passwordController.text,
         );
       }
-    } on FirebaseAuthException catch (e) {
+    } on FirebaseException catch (e) {
       if (mounted) {
         String message = 'Произошла ошибка';
         if (e.code == 'user-not-found') {

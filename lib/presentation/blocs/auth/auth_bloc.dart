@@ -7,6 +7,7 @@ import 'dart:async';
 import 'package:bloc/bloc.dart';
 import 'package:equatable/equatable.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/foundation.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -233,7 +234,7 @@ class AuthBloc extends Bloc<AuthEvent, AuthState> {
         status: AuthStatus.authenticated,
         firebaseUser: credential.user,
       ));
-    } on FirebaseAuthException catch (e) {
+    } on FirebaseException catch (e) {
       emit(state.copyWith(
         isLoading: false,
         errorMessage: _mapFirebaseError(e.code),
@@ -267,7 +268,7 @@ class AuthBloc extends Bloc<AuthEvent, AuthState> {
         status: AuthStatus.authenticated,
         firebaseUser: credential.user,
       ));
-    } on FirebaseAuthException catch (e) {
+    } on FirebaseException catch (e) {
       emit(state.copyWith(
         isLoading: false,
         errorMessage: _mapFirebaseError(e.code),

@@ -12,6 +12,7 @@
 import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:just_audio/just_audio.dart';
+import 'package:youtube_explode_dart/youtube_explode_dart.dart';
 
 import '../../../domain/entities/track.dart';
 import '../../../services/spotify_playback_service.dart';

@@ -1054,7 +1054,7 @@ class SpotifyService {
       await FirebaseFirestore.instance
           .collection('users')
           .doc(user.uid)
-          .collection('history')
+          .collection('listening_history')
           .add({
         'track_id': track.id,
         'track_name': track.name,
@@ -1066,7 +1066,7 @@ class SpotifyService {
       final oldDocs = await FirebaseFirestore.instance
           .collection('users')
           .doc(user.uid)
-          .collection('history')
+          .collection('listening_history')
           .orderBy('timestamp', descending: true)
           .get();
 
