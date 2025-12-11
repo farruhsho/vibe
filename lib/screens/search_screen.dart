@@ -1,10 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:just_audio/just_audio.dart';
-import 'package:url_launcher/url_launcher.dart';
-import '../models/track.dart';
+import 'package:get_it/get_it.dart';
+import '../domain/entities/track.dart';
 import '../services/spotify_service.dart';
 import '../services/user_history_service.dart';
 import '../widgets/mini_player.dart';
+import '../data/datasources/local/player_service.dart';
 
 class SearchScreen extends StatefulWidget {
   final AudioPlayer player;
@@ -100,20 +101,18 @@ class _SearchScreenState extends State<SearchScreen> {
     }
   }
 
+  /// Play track using PlayerService (YouTube-first, then preview)
+  /// All playback happens IN-APP - no external Spotify links
   void _playTrack(Track track) async {
-    if (track.previewUrl == null || track.previewUrl!.isEmpty) {
-      if (mounted) {
-        _showNoPreviewDialog(track);
-      }
-      return;
-    }
-
     try {
-      await widget.player.stop();
-      await widget.player.setUrl(track.previewUrl!);
-      await widget.player.play();
+      // Use PlayerService for in-app playback (YouTube -> Preview URL)
+      final playerService = GetIt.instance<PlayerService>();
+      await playerService.play(track);
+
+      // Update MiniPlayer
       if (mounted) {
         widget.miniPlayerKey.currentState?.setTrack(track);
+        widget.miniPlayerKey.currentState?.setQueue(searchResults, startIndex: searchResults.indexOf(track));
       }
     } catch (e) {
       if (mounted) {
@@ -128,62 +127,6 @@ class _SearchScreenState extends State<SearchScreen> {
     }
   }
 
-  void _showNoPreviewDialog(Track track) {
-    showDialog(
-      context: context,
-      builder: (context) => AlertDialog(
-        backgroundColor: const Color(0xFF1E1E1E),
-        title: const Text(
-          'Preview недоступен',
-          style: TextStyle(color: Colors.white),
-        ),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              'Для трека "${track.name}" preview не доступен.',
-              style: const TextStyle(color: Colors.white70),
-            ),
-            const SizedBox(height: 8),
-            const Text(
-              'Это ограничение Spotify API - не все треки имеют 30-секундный preview.',
-              style: TextStyle(color: Colors.white54, fontSize: 12),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('Закрыть'),
-          ),
-          ElevatedButton.icon(
-            onPressed: () async {
-              final navigator = Navigator.of(context);
-              final messenger = ScaffoldMessenger.of(context);
-              navigator.pop();
-              final url = 'https://open.spotify.com/track/${track.id}';
-              try {
-                await launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication);
-              } catch (e) {
-                if (mounted) {
-                  messenger.showSnackBar(
-                    SnackBar(content: Text('Не удалось открыть Spotify: $e')),
-                  );
-                }
-              }
-            },
-            icon: const Icon(Icons.open_in_new),
-            label: const Text('Открыть в Spotify'),
-            style: ElevatedButton.styleFrom(
-              backgroundColor: const Color(0xFF1DB954),
-              foregroundColor: Colors.white,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
 
   @override
   Widget build(BuildContext context) {
@@ -444,9 +387,9 @@ class _SearchScreenState extends State<SearchScreen> {
         contentPadding: const EdgeInsets.all(12),
         leading: ClipRRect(
           borderRadius: BorderRadius.circular(8),
-          child: track.image.isNotEmpty
+          child: track.imageUrl.isNotEmpty
               ? Image.network(
-                  track.image,
+                  track.imageUrl,
                   width: 56,
                   height: 56,
                   fit: BoxFit.cover,

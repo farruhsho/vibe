@@ -1,7 +1,8 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/foundation.dart';
-import '../models/audio_features.dart';
+import '../domain/entities/audio_features.dart';
+import '../data/models/audio_features_model.dart';
 import '../models/user_pattern.dart';
 import 'dart:math' as math;
 
@@ -34,7 +35,7 @@ class PatternAnalyzer {
       for (var doc in historySnapshot.docs) {
         final data = doc.data();
         if (data['audio_features'] != null) {
-          features.add(AudioFeatures.fromJson(data['audio_features']));
+          features.add(AudioFeaturesModel.fromJson(data['audio_features']));
 
           // Extract timestamp for time-based analysis
           final timestamp = data['timestamp'] as Timestamp?;
@@ -135,7 +136,9 @@ class PatternAnalyzer {
         'track_id': trackId,
         'track_name': trackName,
         'artist': artist,
-        'audio_features': audioFeatures.toJson(),
+        'audio_features': audioFeatures is AudioFeaturesModel
+            ? audioFeatures.toFirestore()
+            : AudioFeaturesModel.fromEntity(audioFeatures).toFirestore(),
         'timestamp': FieldValue.serverTimestamp(),
       });
 

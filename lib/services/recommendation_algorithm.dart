@@ -1,7 +1,7 @@
 import 'package:flutter/foundation.dart';
-import '../models/audio_features.dart';
+import '../domain/entities/audio_features.dart';
 import '../models/user_pattern.dart';
-import '../models/track.dart';
+import '../domain/entities/track.dart';
 import 'dart:math' as math;
 
 /// Advanced pattern-based music recommendation algorithm
@@ -84,7 +84,7 @@ class RecommendationAlgorithm {
     }
 
     // Penalty for recently played tracks
-    if (recentTrackIds != null && recentTrackIds.contains(trackFeatures.trackId)) {
+    if (recentTrackIds != null && recentTrackIds.contains(trackFeatures.id)) {
       totalScore *= 0.5; // 50% penalty for recent tracks
     }
 
@@ -108,15 +108,7 @@ class RecommendationAlgorithm {
     final tracksWithScores = tracks.map((track) {
       final features = audioFeaturesMap[track.id];
       if (features == null) {
-        return Track(
-          id: track.id,
-          name: track.name,
-          artist: track.artist,
-          image: track.image,
-          uri: track.uri,
-          previewUrl: track.previewUrl,
-          score: 0.0,
-        );
+        return track.copyWith(recommendationScore: 0.0);
       }
 
       final score = calculateScore(
@@ -126,21 +118,13 @@ class RecommendationAlgorithm {
         recentTrackIds: recentTrackIds,
       );
 
-      return Track(
-        id: track.id,
-        name: track.name,
-        artist: track.artist,
-        image: track.image,
-        uri: track.uri,
-        previewUrl: track.previewUrl,
-        score: score,
-      );
+      return track.copyWith(recommendationScore: score);
     }).toList();
 
     // Sort by score (highest first)
     tracksWithScores.sort((a, b) {
-      final scoreA = a.score ?? 0.0;
-      final scoreB = b.score ?? 0.0;
+      final scoreA = a.recommendationScore ?? 0.0;
+      final scoreB = b.recommendationScore ?? 0.0;
       return scoreB.compareTo(scoreA);
     });
 
@@ -161,9 +145,9 @@ class RecommendationAlgorithm {
     final selectedFeatures = <AudioFeatures>[];
 
     // Group tracks by score ranges for better diversity
-    final topTier = rankedTracks.where((t) => (t.score ?? 0) >= 0.8).toList();
-    final midTier = rankedTracks.where((t) => (t.score ?? 0) >= 0.6 && (t.score ?? 0) < 0.8).toList();
-    final lowerTier = rankedTracks.where((t) => (t.score ?? 0) < 0.6).toList();
+    final topTier = rankedTracks.where((t) => (t.recommendationScore ?? 0) >= 0.8).toList();
+    final midTier = rankedTracks.where((t) => (t.recommendationScore ?? 0) >= 0.6 && (t.recommendationScore ?? 0) < 0.8).toList();
+    final lowerTier = rankedTracks.where((t) => (t.recommendationScore ?? 0) < 0.6).toList();
 
     // Helper function to add diverse tracks from a tier
     void addFromTier(List<Track> tier, int maxFromTier) {
@@ -318,7 +302,7 @@ class RecommendationAlgorithm {
     required AudioFeatures trackFeatures,
     required UserPattern userPattern,
   }) {
-    final score = track.score ?? 0.0;
+    final score = track.recommendationScore ?? 0.0;
     final energyMatch = (1.0 - (trackFeatures.energy - userPattern.avgEnergy).abs()) * 100;
     final valenceMatch = (1.0 - (trackFeatures.valence - userPattern.avgValence).abs()) * 100;
     final danceMatch = (1.0 - (trackFeatures.danceability - userPattern.avgDanceability).abs()) * 100;

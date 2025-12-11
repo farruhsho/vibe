@@ -1,7 +1,8 @@
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:just_audio/just_audio.dart';
-import '../models/track.dart';
+import '../domain/entities/track.dart';
+import '../core/di/injection.dart';
+import '../data/datasources/local/player_service.dart';
 
 class MiniPlayer extends StatefulWidget {
   final AudioPlayer player;
@@ -20,6 +21,9 @@ class MiniPlayerState extends State<MiniPlayer> {
   List<Track> _queue = [];
   int _currentIndex = 0;
 
+  // Get PlayerService instance for YouTube-first playback
+  PlayerService get _playerService => sl<PlayerService>();
+
   void setTrack(Track track) {
     setState(() {
       _currentTrack = track;
@@ -36,45 +40,43 @@ class MiniPlayerState extends State<MiniPlayer> {
     });
   }
 
+  /// Play next track using PlayerService (YouTube-first, then preview, then Spotify app)
   void playNext() async {
     if (_queue.isEmpty) return;
 
     _currentIndex = (_currentIndex + 1) % _queue.length;
     final nextTrack = _queue[_currentIndex];
 
-    if (nextTrack.previewUrl != null && nextTrack.previewUrl!.isNotEmpty) {
-      try {
-        await widget.player.setUrl(nextTrack.previewUrl!);
-        await widget.player.play();
-        setState(() {
-          _currentTrack = nextTrack;
-        });
-      } catch (e) {
-        debugPrint('Error playing next track: $e');
-        // Try the next track if this one fails
-        if (_queue.length > 1) {
-          playNext();
-        }
+    try {
+      // Use PlayerService for YouTube-first playback
+      await _playerService.play(nextTrack);
+      setState(() {
+        _currentTrack = nextTrack;
+      });
+    } catch (e) {
+      debugPrint('Error playing next track: $e');
+      // Try the next track if this one fails
+      if (_queue.length > 1) {
+        playNext();
       }
     }
   }
 
+  /// Play previous track using PlayerService (YouTube-first, then preview, then Spotify app)
   void playPrevious() async {
     if (_queue.isEmpty) return;
 
     _currentIndex = (_currentIndex - 1 + _queue.length) % _queue.length;
     final prevTrack = _queue[_currentIndex];
 
-    if (prevTrack.previewUrl != null && prevTrack.previewUrl!.isNotEmpty) {
-      try {
-        await widget.player.setUrl(prevTrack.previewUrl!);
-        await widget.player.play();
-        setState(() {
-          _currentTrack = prevTrack;
-        });
-      } catch (e) {
-        debugPrint('Error playing previous track: $e');
-      }
+    try {
+      // Use PlayerService for YouTube-first playback
+      await _playerService.play(prevTrack);
+      setState(() {
+        _currentTrack = prevTrack;
+      });
+    } catch (e) {
+      debugPrint('Error playing previous track: $e');
     }
   }
 
@@ -195,9 +197,9 @@ class MiniPlayerState extends State<MiniPlayer> {
                           ),
                           child: ClipRRect(
                             borderRadius: BorderRadius.circular(12),
-                            child: _currentTrack != null && _currentTrack!.image.isNotEmpty
+                            child: _currentTrack != null && _currentTrack!.imageUrl.isNotEmpty
                                 ? Image.network(
-                                    _currentTrack!.image,
+                                    _currentTrack!.imageUrl,
                                     fit: BoxFit.cover,
                                     errorBuilder: (context, error, stackTrace) {
                                       return Container(
@@ -551,9 +553,9 @@ class _ExpandedPlayer extends StatelessWidget {
                 ),
                 child: ClipRRect(
                   borderRadius: BorderRadius.circular(16),
-                  child: currentTrack != null && currentTrack!.image.isNotEmpty
+                  child: currentTrack != null && currentTrack!.imageUrl.isNotEmpty
                       ? Image.network(
-                          currentTrack!.image,
+                          currentTrack!.imageUrl,
                           fit: BoxFit.cover,
                           errorBuilder: (context, error, stackTrace) {
                             return Container(
@@ -819,7 +821,7 @@ class _ExpandedPlayer extends StatelessWidget {
                               ClipRRect(
                                 borderRadius: BorderRadius.circular(8),
                                 child: Image.network(
-                                  track.image,
+                                  track.imageUrl,
                                   width: 50,
                                   height: 50,
                                   fit: BoxFit.cover,

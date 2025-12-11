@@ -1,15 +1,16 @@
 import 'package:flutter/material.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:firebase_auth/firebase_auth.dart';
-import 'package:url_launcher/url_launcher.dart';
+import 'package:get_it/get_it.dart';
 import '../widgets/mini_player.dart';
 import '../widgets/rating_dialog.dart';
 import '../services/spotify_service.dart';
 import '../services/pattern_analyzer.dart';
 import '../services/user_history_service.dart';
-import '../models/track.dart';
+import '../domain/entities/track.dart';
 import '../models/user_pattern.dart';
 import '../models/mood_categories.dart';
+import '../data/datasources/local/player_service.dart';
 import 'analytics_screen.dart';
 import 'search_screen.dart';
 import 'library_screen.dart';
@@ -170,84 +171,52 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
+  /// Play track using PlayerService (YouTube-first, then preview)
+  /// All playback happens IN-APP - no external Spotify links
   void playTrack(Track track) async {
-    if (track.previewUrl != null && track.previewUrl!.isNotEmpty) {
-      try {
-        await player.setUrl(track.previewUrl!);
-        await player.play();
+    try {
+      // Use PlayerService for in-app playback (YouTube -> Preview URL)
+      final playerService = GetIt.instance<PlayerService>();
+      await playerService.play(track);
 
-        // Find track index in current list and set queue
-        final trackIndex = aiTracks.indexOf(track);
-        if (trackIndex != -1) {
-          final tracksWithPreview = aiTracks.where(
-            (t) => t.previewUrl != null && t.previewUrl!.isNotEmpty,
-          ).toList();
-          final queueIndex = tracksWithPreview.indexOf(track);
-          if (queueIndex != -1) {
-            miniPlayerKey.currentState?.setQueue(tracksWithPreview, startIndex: queueIndex);
-          } else {
-            miniPlayerKey.currentState?.setTrack(track);
-          }
-        } else {
-          miniPlayerKey.currentState?.setTrack(track);
-        }
+      // Update MiniPlayer
+      miniPlayerKey.currentState?.setTrack(track);
 
-        // Fetch audio features if not present
-        var audioFeatures = track.audioFeatures ?? await SpotifyService.getAudioFeatures(track.id);
-
-        // Save to listening history with audio features
-        if (audioFeatures != null) {
-          await PatternAnalyzer.addToListeningHistory(
-            trackId: track.id,
-            trackName: track.name,
-            artist: track.artist,
-            audioFeatures: audioFeatures,
-          );
-        }
-
-        // Show rating dialog after playing (for research data)
-        if (track.score != null && track.score! > 0) {
-          Future.delayed(const Duration(seconds: 10), () {
-            if (mounted) {
-              showRatingDialog(context, track);
-            }
-          });
-        }
-      } catch (e) {
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text('Ошибка воспроизведения: $e'),
-              backgroundColor: Colors.red,
-            ),
-          );
-        }
+      // Set queue if track is in current list
+      final trackIndex = aiTracks.indexOf(track);
+      if (trackIndex != -1) {
+        miniPlayerKey.currentState?.setQueue(aiTracks, startIndex: trackIndex);
       }
-    } else {
-      // Если нет превью - открываем в Spotify
-      try {
-        final uri = Uri.parse(track.uri);
-        if (await canLaunchUrl(uri)) {
-          await launchUrl(uri, mode: LaunchMode.externalApplication);
-        } else {
+
+      // Fetch audio features if not present
+      var audioFeatures = track.audioFeatures ?? await SpotifyService.getAudioFeatures(track.id);
+
+      // Save to listening history with audio features
+      if (audioFeatures != null) {
+        await PatternAnalyzer.addToListeningHistory(
+          trackId: track.id,
+          trackName: track.name,
+          artist: track.artist,
+          audioFeatures: audioFeatures,
+        );
+      }
+
+      // Show rating dialog after playing (for research data)
+      if (track.recommendationScore != null && track.recommendationScore! > 0) {
+        Future.delayed(const Duration(seconds: 10), () {
           if (mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              const SnackBar(
-                content: Text('Не удается открыть трек в Spotify'),
-                backgroundColor: Colors.orange,
-              ),
-            );
+            showRatingDialog(context, track);
           }
-        }
-      } catch (e) {
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text('Ошибка: $e'),
-              backgroundColor: Colors.red,
-            ),
-          );
-        }
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Ошибка воспроизведения: $e'),
+            backgroundColor: Colors.red,
+          ),
+        );
       }
     }
   }
@@ -504,9 +473,9 @@ class _HomeScreenState extends State<HomeScreen> {
                             children: [
                               ClipRRect(
                                 borderRadius: BorderRadius.circular(8),
-                                child: track.image.isNotEmpty
+                                child: track.imageUrl.isNotEmpty
                                     ? Image.network(
-                                        track.image,
+                                        track.imageUrl,
                                         width: 160,
                                         height: 160,
                                         fit: BoxFit.cover,
@@ -688,11 +657,11 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Widget _buildTrackTile(Track track, {bool showScore = false, bool isFavorite = false, String? docId}) {
     return ListTile(
-      leading: track.image.isNotEmpty
+      leading: track.imageUrl.isNotEmpty
           ? ClipRRect(
         borderRadius: BorderRadius.circular(8),
         child: Image.network(
-          track.image,
+          track.imageUrl,
           width: 56,
           height: 56,
           fit: BoxFit.cover,
@@ -729,9 +698,9 @@ class _HomeScreenState extends State<HomeScreen> {
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
           ),
-          if (showScore && track.score != null)
+          if (showScore && track.recommendationScore != null)
             Text(
-              '${(track.score! * 100).round()}% совпадение',
+              '${(track.recommendationScore! * 100).round()}% совпадение',
               style: const TextStyle(
                 color: Colors.green,
                 fontSize: 12,

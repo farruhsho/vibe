@@ -1,8 +1,8 @@
 /// Audio Player Service
 ///
 /// Provides a unified playback interface that supports:
-/// 1. Preview playback using just_audio (30-second samples)
-/// 2. Full playback via Spotify SDK (Premium required)
+/// 1. Spotify Web API playback (Premium required - controls user's Spotify)
+/// 2. Preview playback using just_audio (30-second samples)
 /// 3. Queue management and track navigation
 /// 4. Playback state streaming
 ///
@@ -14,6 +14,7 @@ import 'package:flutter/foundation.dart';
 import 'package:just_audio/just_audio.dart';
 
 import '../../../domain/entities/track.dart';
+import '../../../services/spotify_playback_service.dart';
 
 /// Playback mode
 enum PlaybackMode {
@@ -35,6 +36,7 @@ enum PlayerStatus {
   paused,
   completed,
   error,
+  external, // Playing in external app (Spotify)
 }
 
 /// Current playback state
@@ -212,27 +214,102 @@ class PlayerService {
   }
 
   /// Load and play a track
+  /// Priority: 1. Spotify Web API (controls user's Spotify) -> 2. Preview URL (30s)
   Future<void> _loadAndPlay(Track track) async {
+    debugPrint('▶️ Loading track: ${track.name} by ${track.artist}');
     _currentTrack = track;
     _emitState();
 
-    if (track.previewUrl == null || track.previewUrl!.isEmpty) {
-      debugPrint('No preview URL for track: ${track.name}');
-      return;
-    }
-
     try {
       await _audioPlayer.stop();
-      await _audioPlayer.setUrl(track.previewUrl!);
-      await _audioPlayer.play();
-      debugPrint('Playing: ${track.name} by ${track.artist}');
+
+      // 1. Try Spotify Web API (controls user's Spotify on their device)
+      debugPrint('🎵 Trying Spotify Web API...');
+      final spotifyPlayed = await SpotifyPlaybackService.playTrack(track);
+      if (spotifyPlayed) {
+        debugPrint('✅ Playing via Spotify: ${track.name}');
+        _stateController.add(PlaybackState(
+          status: PlayerStatus.playing,
+          currentTrack: track,
+          mode: PlaybackMode.spotifySdk,
+        ));
+        return;
+      }
+
+      // 2. Fallback to Preview URL (30 seconds)
+      debugPrint('⚠️ Spotify failed, trying preview URL...');
+      if (track.previewUrl != null && track.previewUrl!.isNotEmpty) {
+        debugPrint('🔗 Preview URL: ${track.previewUrl}');
+        try {
+          await _audioPlayer.setUrl(track.previewUrl!);
+          await _audioPlayer.play();
+          debugPrint('✅ Playing preview (30s): ${track.name} by ${track.artist}');
+          return;
+        } catch (e) {
+          debugPrint('❌ Preview playback failed: $e');
+        }
+      }
+
+      // 3. No playback source available - show error
+      debugPrint('❌ No audio source found for track: ${track.name}');
+      _stateController.add(PlaybackState(
+        status: PlayerStatus.error,
+        currentTrack: track,
+        errorMessage: 'Откройте Spotify на устройстве или подключите Premium аккаунт.',
+      ));
     } catch (e) {
-      debugPrint('Error playing track: $e');
+      debugPrint('❌ Error playing track: $e');
       _stateController.add(PlaybackState(
         status: PlayerStatus.error,
         currentTrack: track,
         errorMessage: e.toString(),
       ));
+    }
+  }
+
+  /// Search for track on YouTube and get audio URL
+  Future<String?> _searchYouTubeMusic(Track track) async {
+    try {
+      final yt = YoutubeExplode();
+      try {
+        final searchQuery = '${track.artist} ${track.name} audio';
+        debugPrint('🔍 Searching YouTube for: $searchQuery');
+
+        // Add timeout to prevent long waits
+        final searchResults = await yt.search.search(searchQuery)
+            .timeout(const Duration(seconds: 10));
+        debugPrint('📹 Found ${searchResults.length} YouTube results');
+
+        if (searchResults.isEmpty) {
+          debugPrint('❌ No YouTube results found');
+          return null;
+        }
+
+        final firstVideo = searchResults.first;
+        final videoId = firstVideo.id.value;
+        debugPrint('🎵 Selected video: ${firstVideo.title} (ID: $videoId)');
+
+        final manifest = await yt.videos.streamsClient.getManifest(videoId)
+            .timeout(const Duration(seconds: 10));
+        final audioStream = manifest.audioOnly.withHighestBitrate();
+
+        if (audioStream == null) {
+          debugPrint('❌ No audio stream found for video');
+          return null;
+        }
+
+        final audioUrl = audioStream.url.toString();
+        debugPrint('✅ Got YouTube audio URL: ${audioUrl.substring(0, 50)}...');
+        return audioUrl;
+      } finally {
+        yt.close();
+      }
+    } on TimeoutException catch (e) {
+      debugPrint('⏱️ YouTube search timeout: $e');
+      return null;
+    } catch (e) {
+      debugPrint('❌ YouTube search error: $e');
+      return null;
     }
   }
 

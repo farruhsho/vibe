@@ -11,7 +11,9 @@
       "Bash(flutter run:*)",
       "Bash(flutter pub:*)",
       "Bash(firebase deploy:*)",
-      "Bash(nc:*)"
+      "Bash(nc:*)",
+      "Bash(flutter doctor:*)",
+      "Bash(timeout /t 15 /nobreak)"
     ],
     "deny": [],
     "ask": []

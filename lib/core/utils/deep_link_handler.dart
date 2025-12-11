@@ -5,7 +5,6 @@
 
 import 'dart:async';
 import 'package:flutter/foundation.dart';
-import 'package:flutter/services.dart';
 import 'package:app_links/app_links.dart';
 
 /// Parsed OAuth callback data
@@ -44,22 +43,11 @@ class DeepLinkHandler {
 
   /// Initialize deep link handling
   Future<void> initialize() async {
-    // Handle link when app is started from link
-    try {
-      final initialLink = await _appLinks.getInitialLinkString();
-      if (initialLink != null) {
-        _handleDeepLink(Uri.parse(initialLink));
-      }
-    } on PlatformException catch (e) {
-      debugPrint('Failed to get initial link: $e');
-    }
-
-    // Handle links when app is running
-    _appLinks.stringLinkStream.listen(
-      (String? link) {
-        if (link != null) {
-          _handleDeepLink(Uri.parse(link));
-        }
+    // Subscribe to all events (initial link and further links)
+    // uriLinkStream includes the initial link automatically in newer versions
+    _appLinks.uriLinkStream.listen(
+      (Uri uri) {
+        _handleDeepLink(uri);
       },
       onError: (error) {
         debugPrint('Deep link error: $error');

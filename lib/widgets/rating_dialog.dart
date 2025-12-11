@@ -1,5 +1,5 @@
 import 'package:flutter/material.dart';
-import '../models/track.dart';
+import '../domain/entities/track.dart';
 import '../services/pattern_analyzer.dart';
 
 /// Dialog for rating a recommended track (1-5 stars)
@@ -31,7 +31,7 @@ class _RatingDialogState extends State<RatingDialog> {
       await PatternAnalyzer.saveRecommendationRating(
         trackId: widget.track.id,
         rating: _rating,
-        predictedScore: widget.track.score ?? 0.5,
+        predictedScore: widget.track.recommendationScore ?? 0.5,
       );
 
       if (mounted) {

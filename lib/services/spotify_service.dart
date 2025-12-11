@@ -3,26 +3,61 @@ import 'dart:convert';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/foundation.dart';
-import '../models/track.dart';
-import '../models/audio_features.dart';
+import '../domain/entities/track.dart';
+import '../data/models/track_model.dart';
+import '../domain/entities/audio_features.dart';
+import '../data/models/audio_features_model.dart';
+import '../data/datasources/remote/spotify_auth_datasource.dart';
 import 'recommendation_algorithm.dart';
 import 'pattern_analyzer.dart';
 
 class SpotifyService {
-  // Spotify API credentials
+  // Spotify API credentials  
   static const String _clientId = '0c4284170a4f4c68a4834dc317e6bd11';
   static const String _clientSecret = 'ea6d94c8b0994d7295e49a7171ec5e14';
 
-  // Кэш для токена
-  static String? _cachedToken;
-  static DateTime? _tokenExpiry;
+  // Кэш для client credentials токена
+  static String? _cachedClientToken;
+  static DateTime? _clientTokenExpiry;
+  
+  // Singleton instance of SpotifyAuthDatasource
+  static final SpotifyAuthDatasource _spotifyAuth = SpotifyAuthDatasource();
+
+  /// Получить user token (OAuth) если пользователь авторизован через Spotify
+  /// Возвращает null если user не авторизован через Spotify OAuth
+  static Future<String?> getUserToken() async {
+    try {
+      final token = await _spotifyAuth.getValidAccessToken();
+      if (token != null) {
+        debugPrint('✅ Используется Spotify User Token (OAuth)');
+      }
+      return token;
+    } catch (e) {
+      debugPrint('⚠️ User token недоступен: $e');
+      return null;
+    }
+  }
+
+  /// Получить лучший доступный токен:
+  /// 1. User OAuth token (полный доступ к API)
+  /// 2. Client Credentials token (ограниченный доступ)
+  static Future<String> getBestAvailableToken() async {
+    // Сначала пробуем user token
+    final userToken = await getUserToken();
+    if (userToken != null) {
+      return userToken;
+    }
+    
+    // Fallback на client credentials
+    return getClientCredentialsToken();
+  }
 
   /// Получить токен через Client Credentials Flow (без авторизации пользователя)
   static Future<String> getClientCredentialsToken() async {
     // Проверяем кэш
-    if (_cachedToken != null && _tokenExpiry != null) {
-      if (DateTime.now().isBefore(_tokenExpiry!)) {
-        return _cachedToken!;
+    if (_cachedClientToken != null && _clientTokenExpiry != null) {
+      if (DateTime.now().isBefore(_clientTokenExpiry!)) {
+        return _cachedClientToken!;
       }
     }
 
@@ -40,12 +75,12 @@ class SpotifyService {
 
       if (response.statusCode == 200) {
         final data = jsonDecode(response.body);
-        _cachedToken = data['access_token'];
+        _cachedClientToken = data['access_token'];
         final expiresIn = data['expires_in'] as int; // seconds
-        _tokenExpiry = DateTime.now().add(Duration(seconds: expiresIn - 60)); // -60 для запаса
+        _clientTokenExpiry = DateTime.now().add(Duration(seconds: expiresIn - 60)); // -60 для запаса
 
-        debugPrint('✅ Spotify token получен, действителен до: $_tokenExpiry');
-        return _cachedToken!;
+        debugPrint('✅ Spotify Client Token получен, действителен до: $_clientTokenExpiry');
+        return _cachedClientToken!;
       } else {
         throw Exception('Failed to get token: ${response.statusCode}');
       }
@@ -53,6 +88,11 @@ class SpotifyService {
       debugPrint('❌ Ошибка получения Spotify token: $e');
       rethrow;
     }
+  }
+  
+  /// Проверить, авторизован ли пользователь через Spotify OAuth
+  static Future<bool> isSpotifyConnected() async {
+    return await _spotifyAuth.isAuthenticated();
   }
 
   /// Получить AI-рекомендации с использованием продвинутого алгоритма
@@ -139,7 +179,7 @@ class SpotifyService {
 
   /// Get real Spotify tracks for mood using seed genres and audio features
   static Future<List<Track>> _getSpotifyTracksForMood(String mood) async {
-    final token = await getClientCredentialsToken();
+    final token = await getBestAvailableToken();
 
     // Map moods to Spotify seed genres and audio features
     String seedGenres;
@@ -256,38 +296,67 @@ class SpotifyService {
     if (response.statusCode == 200) {
       final data = jsonDecode(response.body);
       final tracks = (data['tracks'] as List).map((item) {
-        final artists = (item['artists'] as List)
-            .map((a) => a['name'] as String)
-            .join(', ');
-
-        final images = item['album']['images'] as List;
-        final imageUrl = images.isNotEmpty ? images[0]['url'] as String : '';
-
-        return Track(
-          id: item['id'],
-          name: item['name'],
-          artist: artists,
-          image: imageUrl,
-          uri: item['uri'],
-          previewUrl: item['preview_url'],
-        );
+        return TrackModel.fromSpotifyJson(item as Map<String, dynamic>);
       }).toList();
 
       debugPrint('✅ Spotify recommendations для "$mood": ${tracks.length} треков');
       return tracks;
+    } else if (response.statusCode == 404 || response.statusCode == 401) {
+      // Fallback to Search API when Recommendations not available
+      debugPrint('⚠️ Recommendations API недоступен (${response.statusCode}), используем Search API');
+      return await _searchTracksForMood(mood, seedGenres, token);
     } else {
       throw Exception('Recommendations failed: ${response.statusCode}');
     }
   }
 
+  /// Fallback: Search tracks for mood using genre keywords
+  static Future<List<Track>> _searchTracksForMood(String mood, String seedGenres, String token) async {
+    // Convert seed genres to search queries
+    final genres = seedGenres.split(',');
+    List<Track> allTracks = [];
+
+    for (final genre in genres) {
+      try {
+        final searchQuery = Uri.encodeComponent('genre:$genre');
+        final response = await http.get(
+          Uri.parse('https://api.spotify.com/v1/search?q=$searchQuery&type=track&limit=20&market=US'),
+          headers: {'Authorization': 'Bearer $token'},
+        );
+
+        if (response.statusCode == 200) {
+          final data = jsonDecode(response.body);
+          final items = data['tracks']['items'] as List;
+          
+          for (final item in items) {
+            allTracks.add(TrackModel.fromSpotifyJson(item as Map<String, dynamic>));
+          }
+        }
+      } catch (e) {
+        debugPrint('Error searching genre $genre: $e');
+      }
+    }
+
+    // Remove duplicates by ID
+    final seen = <String>{};
+    allTracks = allTracks.where((track) => seen.add(track.id)).toList();
+    
+    // Shuffle for variety
+    allTracks.shuffle();
+    
+    debugPrint('✅ Search fallback для "$mood": ${allTracks.length} треков');
+    return allTracks.take(50).toList();
+  }
+
   /// Получить популярные рекомендации для главного экрана
   static Future<List<Track>> getPopularRecommendations() async {
-    final token = await getClientCredentialsToken();
+    final token = await getBestAvailableToken();
 
     // Используем несколько популярных жанров для разнообразия
+    final seedGenres = 'pop,rock,hip-hop,indie,electronic';
     final params = {
-      'seed_genres': 'pop,rock,hip-hop,indie,electronic',
-      'limit': '20',
+      'seed_genres': seedGenres,
+      'limit': '50',
       'market': 'US',
       'target_popularity': '70', // Популярные треки
     };
@@ -303,32 +372,27 @@ class SpotifyService {
       if (response.statusCode == 200) {
         final data = jsonDecode(response.body);
         final tracks = (data['tracks'] as List).map((item) {
-          final artists = (item['artists'] as List)
-              .map((a) => a['name'] as String)
-              .join(', ');
-
-          final images = item['album']['images'] as List;
-          final imageUrl = images.isNotEmpty ? images[0]['url'] as String : '';
-
-          return Track(
-            id: item['id'],
-            name: item['name'],
-            artist: artists,
-            image: imageUrl,
-            uri: item['uri'],
-            previewUrl: item['preview_url'],
-          );
+          return TrackModel.fromSpotifyJson(item as Map<String, dynamic>);
         }).toList();
 
         debugPrint('✅ Загружено ${tracks.length} популярных рекомендаций');
         return tracks;
+      } else if (response.statusCode == 404 || response.statusCode == 401) {
+        // Fallback to Search API
+        debugPrint('⚠️ Recommendations API недоступен, используем Search API');
+        return await _searchTracksForMood('popular', seedGenres, token);
       } else {
         debugPrint('⚠️ Ошибка получения рекомендаций: ${response.statusCode}');
-        return [];
+        return await _searchTracksForMood('popular', seedGenres, token);
       }
     } catch (e) {
       debugPrint('❌ Ошибка получения популярных рекомендаций: $e');
-      return [];
+      // Try search as fallback
+      try {
+        return await _searchTracksForMood('popular', 'pop,rock,hip-hop', token);
+      } catch (e2) {
+        return [];
+      }
     }
   }
 
@@ -359,15 +423,15 @@ class SpotifyService {
   /// Generate diverse chill tracks
   static List<Track> _generateChillTracks() {
     return [
-      Track(
+      TrackModel(
         id: 'mock_chill_1',
         name: 'Sunset Dreams',
         artist: 'Ambient Artist',
-        image: 'https://via.placeholder.com/300/667eea/ffffff?text=Chill+1',
-        uri: 'spotify:track:mock1',
+        imageUrl: 'https://via.placeholder.com/300/667eea/ffffff?text=Chill+1',
+        spotifyUri: 'spotify:track:mock1',
         previewUrl: 'https://www.soundhelix.com/examples/mp3/SoundHelix-Song-1.mp3',
         audioFeatures: AudioFeatures(
-          trackId: 'mock_chill_1',
+          id: 'mock_chill_1',
           energy: 0.3,
           valence: 0.6,
           danceability: 0.4,
@@ -376,15 +440,15 @@ class SpotifyService {
           mode: 1,
         ),
       ),
-      Track(
+      TrackModel(
         id: 'mock_chill_2',
         name: 'Ocean Waves',
         artist: 'Relaxation Band',
-        image: 'https://via.placeholder.com/300/667eea/ffffff?text=Chill+2',
-        uri: 'spotify:track:mock2',
+        imageUrl: 'https://via.placeholder.com/300/667eea/ffffff?text=Chill+2',
+        spotifyUri: 'spotify:track:mock2',
         previewUrl: 'https://www.soundhelix.com/examples/mp3/SoundHelix-Song-2.mp3',
         audioFeatures: AudioFeatures(
-          trackId: 'mock_chill_2',
+          id: 'mock_chill_2',
           energy: 0.25,
           valence: 0.7,
           danceability: 0.35,
@@ -393,15 +457,15 @@ class SpotifyService {
           mode: 1,
         ),
       ),
-      Track(
+      TrackModel(
         id: 'mock_chill_3',
         name: 'Moonlight Melody',
         artist: 'Calm Collective',
-        image: 'https://via.placeholder.com/300/667eea/ffffff?text=Chill+3',
-        uri: 'spotify:track:mock3',
+        imageUrl: 'https://via.placeholder.com/300/667eea/ffffff?text=Chill+3',
+        spotifyUri: 'spotify:track:mock3',
         previewUrl: 'https://www.soundhelix.com/examples/mp3/SoundHelix-Song-3.mp3',
         audioFeatures: AudioFeatures(
-          trackId: 'mock_chill_3',
+          id: 'mock_chill_3',
           energy: 0.28,
           valence: 0.65,
           danceability: 0.38,
@@ -410,15 +474,15 @@ class SpotifyService {
           mode: 0,
         ),
       ),
-      Track(
+      TrackModel(
         id: 'mock_chill_4',
         name: 'Floating Clouds',
         artist: 'Serenity Now',
-        image: 'https://via.placeholder.com/300/667eea/ffffff?text=Chill+4',
-        uri: 'spotify:track:mock_c4',
+        imageUrl: 'https://via.placeholder.com/300/667eea/ffffff?text=Chill+4',
+        spotifyUri: 'spotify:track:mock_c4',
         previewUrl: 'https://www.soundhelix.com/examples/mp3/SoundHelix-Song-4.mp3',
         audioFeatures: AudioFeatures(
-          trackId: 'mock_chill_4',
+          id: 'mock_chill_4',
           energy: 0.22,
           valence: 0.55,
           danceability: 0.32,
@@ -427,15 +491,15 @@ class SpotifyService {
           mode: 0,
         ),
       ),
-      Track(
+      TrackModel(
         id: 'mock_chill_5',
         name: 'Gentle Rain',
         artist: 'Nature Sounds',
-        image: 'https://via.placeholder.com/300/667eea/ffffff?text=Chill+5',
-        uri: 'spotify:track:mock_c5',
+        imageUrl: 'https://via.placeholder.com/300/667eea/ffffff?text=Chill+5',
+        spotifyUri: 'spotify:track:mock_c5',
         previewUrl: 'https://www.soundhelix.com/examples/mp3/SoundHelix-Song-5.mp3',
         audioFeatures: AudioFeatures(
-          trackId: 'mock_chill_5',
+          id: 'mock_chill_5',
           energy: 0.18,
           valence: 0.5,
           danceability: 0.3,
@@ -450,15 +514,15 @@ class SpotifyService {
   /// Generate energetic tracks
   static List<Track> _generateEnergeticTracks() {
     return [
-      Track(
+      TrackModel(
         id: 'mock_energy_1',
         name: 'Electric Thunder',
         artist: 'Power Surge',
-        image: 'https://via.placeholder.com/300/f97316/ffffff?text=Energy+1',
-        uri: 'spotify:track:mock4',
+        imageUrl: 'https://via.placeholder.com/300/f97316/ffffff?text=Energy+1',
+        spotifyUri: 'spotify:track:mock4',
         previewUrl: 'https://www.soundhelix.com/examples/mp3/SoundHelix-Song-6.mp3',
         audioFeatures: AudioFeatures(
-          trackId: 'mock_energy_1',
+          id: 'mock_energy_1',
           energy: 0.92,
           valence: 0.75,
           danceability: 0.85,
@@ -467,15 +531,15 @@ class SpotifyService {
           mode: 1,
         ),
       ),
-      Track(
+      TrackModel(
         id: 'mock_energy_2',
         name: 'Adrenaline Rush',
         artist: 'High Voltage',
-        image: 'https://via.placeholder.com/300/f97316/ffffff?text=Energy+2',
-        uri: 'spotify:track:mock5',
+        imageUrl: 'https://via.placeholder.com/300/f97316/ffffff?text=Energy+2',
+        spotifyUri: 'spotify:track:mock5',
         previewUrl: 'https://www.soundhelix.com/examples/mp3/SoundHelix-Song-7.mp3',
         audioFeatures: AudioFeatures(
-          trackId: 'mock_energy_2',
+          id: 'mock_energy_2',
           energy: 0.88,
           valence: 0.8,
           danceability: 0.82,
@@ -484,15 +548,15 @@ class SpotifyService {
           mode: 1,
         ),
       ),
-      Track(
+      TrackModel(
         id: 'mock_energy_3',
         name: 'Turbo Mode',
         artist: 'Fast Lane',
-        image: 'https://via.placeholder.com/300/f97316/ffffff?text=Energy+3',
-        uri: 'spotify:track:mock6',
+        imageUrl: 'https://via.placeholder.com/300/f97316/ffffff?text=Energy+3',
+        spotifyUri: 'spotify:track:mock6',
         previewUrl: 'https://www.soundhelix.com/examples/mp3/SoundHelix-Song-8.mp3',
         audioFeatures: AudioFeatures(
-          trackId: 'mock_energy_3',
+          id: 'mock_energy_3',
           energy: 0.9,
           valence: 0.78,
           danceability: 0.88,
@@ -501,15 +565,15 @@ class SpotifyService {
           mode: 1,
         ),
       ),
-      Track(
+      TrackModel(
         id: 'mock_energy_4',
         name: 'Velocity',
         artist: 'Speed Demons',
-        image: 'https://via.placeholder.com/300/f97316/ffffff?text=Energy+4',
-        uri: 'spotify:track:mock_e4',
+        imageUrl: 'https://via.placeholder.com/300/f97316/ffffff?text=Energy+4',
+        spotifyUri: 'spotify:track:mock_e4',
         previewUrl: 'https://www.soundhelix.com/examples/mp3/SoundHelix-Song-9.mp3',
         audioFeatures: AudioFeatures(
-          trackId: 'mock_energy_4',
+          id: 'mock_energy_4',
           energy: 0.95,
           valence: 0.82,
           danceability: 0.9,
@@ -518,15 +582,15 @@ class SpotifyService {
           mode: 1,
         ),
       ),
-      Track(
+      TrackModel(
         id: 'mock_energy_5',
         name: 'Rocket Fuel',
         artist: 'Nitro Boost',
-        image: 'https://via.placeholder.com/300/f97316/ffffff?text=Energy+5',
-        uri: 'spotify:track:mock_e5',
+        imageUrl: 'https://via.placeholder.com/300/f97316/ffffff?text=Energy+5',
+        spotifyUri: 'spotify:track:mock_e5',
         previewUrl: 'https://www.soundhelix.com/examples/mp3/SoundHelix-Song-10.mp3',
         audioFeatures: AudioFeatures(
-          trackId: 'mock_energy_5',
+          id: 'mock_energy_5',
           energy: 0.93,
           valence: 0.85,
           danceability: 0.87,
@@ -541,15 +605,15 @@ class SpotifyService {
   /// Generate happy tracks
   static List<Track> _generateHappyTracks() {
     return [
-      Track(
+      TrackModel(
         id: 'mock_happy_1',
         name: 'Sunshine Vibes',
         artist: 'Happy Squad',
-        image: 'https://via.placeholder.com/300/fbbf24/ffffff?text=Happy+1',
-        uri: 'spotify:track:mock7',
+        imageUrl: 'https://via.placeholder.com/300/fbbf24/ffffff?text=Happy+1',
+        spotifyUri: 'spotify:track:mock7',
         previewUrl: 'https://www.soundhelix.com/examples/mp3/SoundHelix-Song-11.mp3',
         audioFeatures: AudioFeatures(
-          trackId: 'mock_happy_1',
+          id: 'mock_happy_1',
           energy: 0.65,
           valence: 0.95,
           danceability: 0.75,
@@ -558,15 +622,15 @@ class SpotifyService {
           mode: 1,
         ),
       ),
-      Track(
+      TrackModel(
         id: 'mock_happy_2',
         name: 'Good Morning',
         artist: 'Smile More',
-        image: 'https://via.placeholder.com/300/fbbf24/ffffff?text=Happy+2',
-        uri: 'spotify:track:mock8',
+        imageUrl: 'https://via.placeholder.com/300/fbbf24/ffffff?text=Happy+2',
+        spotifyUri: 'spotify:track:mock8',
         previewUrl: 'https://www.soundhelix.com/examples/mp3/SoundHelix-Song-12.mp3',
         audioFeatures: AudioFeatures(
-          trackId: 'mock_happy_2',
+          id: 'mock_happy_2',
           energy: 0.7,
           valence: 0.92,
           danceability: 0.78,
@@ -575,15 +639,15 @@ class SpotifyService {
           mode: 1,
         ),
       ),
-      Track(
+      TrackModel(
         id: 'mock_happy_3',
         name: 'Joy Ride',
         artist: 'Positive Vibes',
-        image: 'https://via.placeholder.com/300/fbbf24/ffffff?text=Happy+3',
-        uri: 'spotify:track:mock9',
+        imageUrl: 'https://via.placeholder.com/300/fbbf24/ffffff?text=Happy+3',
+        spotifyUri: 'spotify:track:mock9',
         previewUrl: 'https://www.soundhelix.com/examples/mp3/SoundHelix-Song-13.mp3',
         audioFeatures: AudioFeatures(
-          trackId: 'mock_happy_3',
+          id: 'mock_happy_3',
           energy: 0.68,
           valence: 0.88,
           danceability: 0.72,
@@ -598,15 +662,15 @@ class SpotifyService {
   /// Generate focus tracks
   static List<Track> _generateFocusTracks() {
     return [
-      Track(
+      TrackModel(
         id: 'mock_focus_1',
         name: 'Deep Concentration',
         artist: 'Study Beats',
-        image: 'https://via.placeholder.com/300/a855f7/ffffff?text=Focus+1',
-        uri: 'spotify:track:mock10',
+        imageUrl: 'https://via.placeholder.com/300/a855f7/ffffff?text=Focus+1',
+        spotifyUri: 'spotify:track:mock10',
         previewUrl: 'https://www.soundhelix.com/examples/mp3/SoundHelix-Song-14.mp3',
         audioFeatures: AudioFeatures(
-          trackId: 'mock_focus_1',
+          id: 'mock_focus_1',
           energy: 0.45,
           valence: 0.5,
           danceability: 0.5,
@@ -616,15 +680,15 @@ class SpotifyService {
           mode: 0,
         ),
       ),
-      Track(
+      TrackModel(
         id: 'mock_focus_2',
         name: 'Mind Flow',
         artist: 'Productivity Tunes',
-        image: 'https://via.placeholder.com/300/a855f7/ffffff?text=Focus+2',
-        uri: 'spotify:track:mock11',
+        imageUrl: 'https://via.placeholder.com/300/a855f7/ffffff?text=Focus+2',
+        spotifyUri: 'spotify:track:mock11',
         previewUrl: 'https://www.soundhelix.com/examples/mp3/SoundHelix-Song-15.mp3',
         audioFeatures: AudioFeatures(
-          trackId: 'mock_focus_2',
+          id: 'mock_focus_2',
           energy: 0.4,
           valence: 0.55,
           danceability: 0.45,
@@ -634,15 +698,15 @@ class SpotifyService {
           mode: 1,
         ),
       ),
-      Track(
+      TrackModel(
         id: 'mock_focus_3',
         name: 'Zen Workspace',
         artist: 'Focus Masters',
-        image: 'https://via.placeholder.com/300/a855f7/ffffff?text=Focus+3',
-        uri: 'spotify:track:mock12',
+        imageUrl: 'https://via.placeholder.com/300/a855f7/ffffff?text=Focus+3',
+        spotifyUri: 'spotify:track:mock12',
         previewUrl: 'https://www.soundhelix.com/examples/mp3/SoundHelix-Song-1.mp3',
         audioFeatures: AudioFeatures(
-          trackId: 'mock_focus_3',
+          id: 'mock_focus_3',
           energy: 0.38,
           valence: 0.48,
           danceability: 0.42,
@@ -658,15 +722,15 @@ class SpotifyService {
   /// Generate party tracks
   static List<Track> _generatePartyTracks() {
     return [
-      Track(
+      TrackModel(
         id: 'mock_party_1',
         name: 'Dance All Night',
         artist: 'DJ Hype',
-        image: 'https://via.placeholder.com/300/ec4899/ffffff?text=Party+1',
-        uri: 'spotify:track:mock13',
+        imageUrl: 'https://via.placeholder.com/300/ec4899/ffffff?text=Party+1',
+        spotifyUri: 'spotify:track:mock13',
         previewUrl: 'https://www.soundhelix.com/examples/mp3/SoundHelix-Song-2.mp3',
         audioFeatures: AudioFeatures(
-          trackId: 'mock_party_1',
+          id: 'mock_party_1',
           energy: 0.95,
           valence: 0.85,
           danceability: 0.95,
@@ -675,15 +739,15 @@ class SpotifyService {
           mode: 1,
         ),
       ),
-      Track(
+      TrackModel(
         id: 'mock_party_2',
         name: 'Bass Drop',
         artist: 'Club Master',
-        image: 'https://via.placeholder.com/300/ec4899/ffffff?text=Party+2',
-        uri: 'spotify:track:mock14',
+        imageUrl: 'https://via.placeholder.com/300/ec4899/ffffff?text=Party+2',
+        spotifyUri: 'spotify:track:mock14',
         previewUrl: 'https://www.soundhelix.com/examples/mp3/SoundHelix-Song-3.mp3',
         audioFeatures: AudioFeatures(
-          trackId: 'mock_party_2',
+          id: 'mock_party_2',
           energy: 0.98,
           valence: 0.88,
           danceability: 0.92,
@@ -692,15 +756,15 @@ class SpotifyService {
           mode: 1,
         ),
       ),
-      Track(
+      TrackModel(
         id: 'mock_party_3',
         name: 'Weekend Fever',
         artist: 'Night Owls',
-        image: 'https://via.placeholder.com/300/ec4899/ffffff?text=Party+3',
-        uri: 'spotify:track:mock15',
+        imageUrl: 'https://via.placeholder.com/300/ec4899/ffffff?text=Party+3',
+        spotifyUri: 'spotify:track:mock15',
         previewUrl: 'https://www.soundhelix.com/examples/mp3/SoundHelix-Song-4.mp3',
         audioFeatures: AudioFeatures(
-          trackId: 'mock_party_3',
+          id: 'mock_party_3',
           energy: 0.97,
           valence: 0.9,
           danceability: 0.97,
@@ -715,15 +779,15 @@ class SpotifyService {
   /// Generate workout tracks
   static List<Track> _generateWorkoutTracks() {
     return [
-      Track(
+      TrackModel(
         id: 'mock_workout_1',
         name: 'Beast Mode',
         artist: 'Gym Motivation',
-        image: 'https://via.placeholder.com/300/ef4444/ffffff?text=Workout+1',
-        uri: 'spotify:track:mock_w1',
+        imageUrl: 'https://via.placeholder.com/300/ef4444/ffffff?text=Workout+1',
+        spotifyUri: 'spotify:track:mock_w1',
         previewUrl: 'https://www.soundhelix.com/examples/mp3/SoundHelix-Song-5.mp3',
         audioFeatures: AudioFeatures(
-          trackId: 'mock_workout_1',
+          id: 'mock_workout_1',
           energy: 0.98,
           valence: 0.7,
           danceability: 0.8,
@@ -732,15 +796,15 @@ class SpotifyService {
           mode: 1,
         ),
       ),
-      Track(
+      TrackModel(
         id: 'mock_workout_2',
         name: 'Power Hour',
         artist: 'Fitness Beats',
-        image: 'https://via.placeholder.com/300/ef4444/ffffff?text=Workout+2',
-        uri: 'spotify:track:mock_w2',
+        imageUrl: 'https://via.placeholder.com/300/ef4444/ffffff?text=Workout+2',
+        spotifyUri: 'spotify:track:mock_w2',
         previewUrl: 'https://www.soundhelix.com/examples/mp3/SoundHelix-Song-6.mp3',
         audioFeatures: AudioFeatures(
-          trackId: 'mock_workout_2',
+          id: 'mock_workout_2',
           energy: 0.96,
           valence: 0.75,
           danceability: 0.85,
@@ -749,15 +813,15 @@ class SpotifyService {
           mode: 1,
         ),
       ),
-      Track(
+      TrackModel(
         id: 'mock_workout_3',
         name: 'Maximum Effort',
         artist: 'Training Zone',
-        image: 'https://via.placeholder.com/300/ef4444/ffffff?text=Workout+3',
-        uri: 'spotify:track:mock_w3',
+        imageUrl: 'https://via.placeholder.com/300/ef4444/ffffff?text=Workout+3',
+        spotifyUri: 'spotify:track:mock_w3',
         previewUrl: 'https://www.soundhelix.com/examples/mp3/SoundHelix-Song-7.mp3',
         audioFeatures: AudioFeatures(
-          trackId: 'mock_workout_3',
+          id: 'mock_workout_3',
           energy: 0.99,
           valence: 0.8,
           danceability: 0.82,
@@ -772,15 +836,15 @@ class SpotifyService {
   /// Generate sleep tracks
   static List<Track> _generateSleepTracks() {
     return [
-      Track(
+      TrackModel(
         id: 'mock_sleep_1',
         name: 'Deep Rest',
         artist: 'Sleep Therapy',
-        image: 'https://via.placeholder.com/300/4f46e5/ffffff?text=Sleep+1',
-        uri: 'spotify:track:mock_s1',
+        imageUrl: 'https://via.placeholder.com/300/4f46e5/ffffff?text=Sleep+1',
+        spotifyUri: 'spotify:track:mock_s1',
         previewUrl: 'https://www.soundhelix.com/examples/mp3/SoundHelix-Song-8.mp3',
         audioFeatures: AudioFeatures(
-          trackId: 'mock_sleep_1',
+          id: 'mock_sleep_1',
           energy: 0.15,
           valence: 0.4,
           danceability: 0.2,
@@ -790,15 +854,15 @@ class SpotifyService {
           mode: 0,
         ),
       ),
-      Track(
+      TrackModel(
         id: 'mock_sleep_2',
         name: 'Night Whispers',
         artist: 'Dreamscape',
-        image: 'https://via.placeholder.com/300/4f46e5/ffffff?text=Sleep+2',
-        uri: 'spotify:track:mock_s2',
+        imageUrl: 'https://via.placeholder.com/300/4f46e5/ffffff?text=Sleep+2',
+        spotifyUri: 'spotify:track:mock_s2',
         previewUrl: 'https://www.soundhelix.com/examples/mp3/SoundHelix-Song-9.mp3',
         audioFeatures: AudioFeatures(
-          trackId: 'mock_sleep_2',
+          id: 'mock_sleep_2',
           energy: 0.12,
           valence: 0.35,
           danceability: 0.18,
@@ -808,15 +872,15 @@ class SpotifyService {
           mode: 0,
         ),
       ),
-      Track(
+      TrackModel(
         id: 'mock_sleep_3',
         name: 'Peaceful Slumber',
         artist: 'Calm Nights',
-        image: 'https://via.placeholder.com/300/4f46e5/ffffff?text=Sleep+3',
-        uri: 'spotify:track:mock_s3',
+        imageUrl: 'https://via.placeholder.com/300/4f46e5/ffffff?text=Sleep+3',
+        spotifyUri: 'spotify:track:mock_s3',
         previewUrl: 'https://www.soundhelix.com/examples/mp3/SoundHelix-Song-10.mp3',
         audioFeatures: AudioFeatures(
-          trackId: 'mock_sleep_3',
+          id: 'mock_sleep_3',
           energy: 0.1,
           valence: 0.3,
           danceability: 0.15,
@@ -832,15 +896,15 @@ class SpotifyService {
   /// Generate romantic tracks
   static List<Track> _generateRomanticTracks() {
     return [
-      Track(
+      TrackModel(
         id: 'mock_romantic_1',
         name: 'Love Story',
         artist: 'Romance Band',
-        image: 'https://via.placeholder.com/300/f472b6/ffffff?text=Romantic+1',
-        uri: 'spotify:track:mock_r1',
+        imageUrl: 'https://via.placeholder.com/300/f472b6/ffffff?text=Romantic+1',
+        spotifyUri: 'spotify:track:mock_r1',
         previewUrl: 'https://www.soundhelix.com/examples/mp3/SoundHelix-Song-11.mp3',
         audioFeatures: AudioFeatures(
-          trackId: 'mock_romantic_1',
+          id: 'mock_romantic_1',
           energy: 0.45,
           valence: 0.85,
           danceability: 0.6,
@@ -849,15 +913,15 @@ class SpotifyService {
           mode: 1,
         ),
       ),
-      Track(
+      TrackModel(
         id: 'mock_romantic_2',
         name: 'Heartbeat',
         artist: 'Love Notes',
-        image: 'https://via.placeholder.com/300/f472b6/ffffff?text=Romantic+2',
-        uri: 'spotify:track:mock_r2',
+        imageUrl: 'https://via.placeholder.com/300/f472b6/ffffff?text=Romantic+2',
+        spotifyUri: 'spotify:track:mock_r2',
         previewUrl: 'https://www.soundhelix.com/examples/mp3/SoundHelix-Song-12.mp3',
         audioFeatures: AudioFeatures(
-          trackId: 'mock_romantic_2',
+          id: 'mock_romantic_2',
           energy: 0.5,
           valence: 0.9,
           danceability: 0.65,
@@ -866,15 +930,15 @@ class SpotifyService {
           mode: 1,
         ),
       ),
-      Track(
+      TrackModel(
         id: 'mock_romantic_3',
         name: 'Forever Yours',
         artist: 'Sweet Melodies',
-        image: 'https://via.placeholder.com/300/f472b6/ffffff?text=Romantic+3',
-        uri: 'spotify:track:mock_r3',
+        imageUrl: 'https://via.placeholder.com/300/f472b6/ffffff?text=Romantic+3',
+        spotifyUri: 'spotify:track:mock_r3',
         previewUrl: 'https://www.soundhelix.com/examples/mp3/SoundHelix-Song-13.mp3',
         audioFeatures: AudioFeatures(
-          trackId: 'mock_romantic_3',
+          id: 'mock_romantic_3',
           energy: 0.48,
           valence: 0.88,
           danceability: 0.58,
@@ -894,7 +958,7 @@ class SpotifyService {
     }
 
     try {
-      final docData = track.toJson();
+      final docData = TrackModel.fromEntity(track).toFirestore();
       docData['added_at'] = FieldValue.serverTimestamp();
 
       await FirebaseFirestore.instance
@@ -905,6 +969,60 @@ class SpotifyService {
           .set(docData);
     } catch (e) {
       throw Exception('Ошибка добавления в избранное: $e');
+    }
+  }
+
+  /// Получить список избранных треков
+  static Future<List<Map<String, dynamic>>> getFavorites() async {
+    final user = FirebaseAuth.instance.currentUser;
+    if (user == null) {
+      return [];
+    }
+
+    try {
+      final snapshot = await FirebaseFirestore.instance
+          .collection('users')
+          .doc(user.uid)
+          .collection('favorites')
+          .orderBy('added_at', descending: true)
+          .limit(50)
+          .get();
+
+      return snapshot.docs.map((doc) {
+        final data = doc.data();
+        data['doc_id'] = doc.id;
+        return data;
+      }).toList();
+    } catch (e) {
+      debugPrint('Error getting favorites: $e');
+      return [];
+    }
+  }
+
+  /// Получить историю прослушиваний
+  static Future<List<Map<String, dynamic>>> getListeningHistory() async {
+    final user = FirebaseAuth.instance.currentUser;
+    if (user == null) {
+      return [];
+    }
+
+    try {
+      final snapshot = await FirebaseFirestore.instance
+          .collection('users')
+          .doc(user.uid)
+          .collection('listening_history')
+          .orderBy('timestamp', descending: true)
+          .limit(50)
+          .get();
+
+      return snapshot.docs.map((doc) {
+        final data = doc.data();
+        data['doc_id'] = doc.id;
+        return data;
+      }).toList();
+    } catch (e) {
+      debugPrint('Error getting listening history: $e');
+      return [];
     }
   }
 
@@ -1059,7 +1177,7 @@ class SpotifyService {
 
       if (response.statusCode == 200) {
         final data = jsonDecode(response.body);
-        return AudioFeatures.fromJson(data);
+        return AudioFeaturesModel.fromSpotifyJson(data);
       } else {
         debugPrint('Failed to fetch audio features: ${response.statusCode}');
         return null;
@@ -1095,8 +1213,8 @@ class SpotifyService {
 
         for (var item in (data['audio_features'] as List)) {
           if (item != null) {
-            final audioFeature = AudioFeatures.fromJson(item);
-            features[audioFeature.trackId] = audioFeature;
+            final audioFeature = AudioFeaturesModel.fromSpotifyJson(item);
+            features[audioFeature.id] = audioFeature;
           }
         }
 
@@ -1111,55 +1229,49 @@ class SpotifyService {
     }
   }
 
-  /// Search tracks on Spotify
+  /// Search tracks on Spotify - returns only tracks with playable previews
   static Future<List<Track>> searchTracks(String query, {int limit = 20}) async {
     try {
       // Используем Client Credentials token
       final token = await getClientCredentialsToken();
 
       final encodedQuery = Uri.encodeComponent(query);
-      // Добавляем market=US для получения preview URLs
-      final response = await http.get(
-        Uri.parse('https://api.spotify.com/v1/search?q=$encodedQuery&type=track&limit=$limit&market=US'),
-        headers: {
-          'Authorization': 'Bearer $token',
-        },
-      );
+      // Ищем больше треков чтобы найти те у которых есть preview
+      // Пробуем разные рынки для лучшего шанса получить preview
+      final markets = ['US', 'GB', 'DE', 'FR', 'JP'];
+      List<Track> allTracksWithPreview = [];
+      
+      for (final market in markets) {
+        if (allTracksWithPreview.length >= limit) break;
+        
+        final response = await http.get(
+          Uri.parse('https://api.spotify.com/v1/search?q=$encodedQuery&type=track&limit=50&market=$market'),
+          headers: {
+            'Authorization': 'Bearer $token',
+          },
+        );
 
-      if (response.statusCode == 200) {
-        final data = jsonDecode(response.body);
-        final items = data['tracks']['items'] as List;
+        if (response.statusCode == 200) {
+          final data = jsonDecode(response.body);
+          final items = data['tracks']['items'] as List;
 
-        final allTracks = items.map((item) {
-          final artists = (item['artists'] as List)
-              .map((a) => a['name'] as String)
-              .join(', ');
+          for (final item in items) {
+            if (allTracksWithPreview.length >= limit) break;
+            
+            final previewUrl = item['preview_url'];
+            if (previewUrl == null || previewUrl.toString().isEmpty) continue;
+            
+            // Проверяем что этот трек ещё не добавлен
+            final trackId = item['id'] as String;
+            if (allTracksWithPreview.any((t) => t.id == trackId)) continue;
 
-          final images = item['album']['images'] as List;
-          final imageUrl = images.isNotEmpty ? images[0]['url'] as String : '';
-
-          return Track(
-            id: item['id'],
-            name: item['name'],
-            artist: artists,
-            image: imageUrl,
-            uri: item['uri'],
-            previewUrl: item['preview_url'],
-          );
-        }).toList();
-
-        // Разделяем на треки с preview и без
-        final tracksWithPreview = allTracks.where((t) => t.previewUrl != null && t.previewUrl!.isNotEmpty).toList();
-        final tracksWithoutPreview = allTracks.where((t) => t.previewUrl == null || t.previewUrl!.isEmpty).toList();
-
-        debugPrint('✅ Найдено ${items.length} треков для "$query" (${tracksWithPreview.length} с preview, ${tracksWithoutPreview.length} без preview)');
-
-        // Приоритет трекам с preview, но показываем все
-        return [...tracksWithPreview, ...tracksWithoutPreview];
-      } else {
-        debugPrint('❌ Search failed: ${response.statusCode} - ${response.body}');
-        throw Exception('Search failed: ${response.statusCode}');
+            allTracksWithPreview.add(TrackModel.fromSpotifyJson(item as Map<String, dynamic>));
+          }
+        }
       }
+
+      debugPrint('✅ Найдено ${allTracksWithPreview.length} треков С PREVIEW для "$query"');
+      return allTracksWithPreview;
     } catch (e) {
       debugPrint('❌ Error searching tracks: $e');
       rethrow;
