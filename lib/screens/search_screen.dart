@@ -431,19 +431,19 @@ class _SearchScreenState extends State<SearchScreen> {
         trailing: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            // Показываем индикатор preview
+            // Показываем индикатор источника воспроизведения
             if (track.previewUrl == null || track.previewUrl!.isEmpty)
               Tooltip(
-                message: 'Preview недоступен',
+                message: 'Воспроизведение через YouTube',
                 child: Icon(
-                  Icons.music_off,
-                  color: Colors.grey[600],
+                  Icons.play_circle_outline,
+                  color: Colors.red[400],
                   size: 16,
                 ),
               )
             else
               const Tooltip(
-                message: 'Preview доступен',
+                message: 'Preview 30 сек',
                 child: Icon(
                   Icons.music_note,
                   color: Color(0xFF1DB954),
@@ -452,16 +452,12 @@ class _SearchScreenState extends State<SearchScreen> {
               ),
             const SizedBox(width: 4),
             IconButton(
-              icon: Icon(
-                track.previewUrl != null && track.previewUrl!.isNotEmpty
-                    ? Icons.play_circle_filled
-                    : Icons.open_in_new,
-              ),
+              icon: const Icon(Icons.play_circle_filled),
               color: const Color(0xFF1DB954),
               iconSize: 32,
               tooltip: track.previewUrl != null && track.previewUrl!.isNotEmpty
-                  ? 'Воспроизвести preview'
-                  : 'Открыть в Spotify',
+                  ? 'Preview (30 сек)'
+                  : 'Воспроизвести через YouTube',
               onPressed: () => _playTrack(track),
             ),
             IconButton(

@@ -237,8 +237,22 @@ class PlayerService {
         return;
       }
 
-      // 2. Fallback to Preview URL (30 seconds)
-      debugPrint('⚠️ Spotify failed, trying preview URL...');
+      // 2. Try YouTube Music (full track playback)
+      debugPrint('🎵 Trying YouTube Audio...');
+      final youtubeUrl = await _searchYouTubeMusic(track);
+      if (youtubeUrl != null) {
+        try {
+          await _audioPlayer.setUrl(youtubeUrl);
+          await _audioPlayer.play();
+          debugPrint('✅ Playing via YouTube: ${track.name}');
+          return;
+        } catch (e) {
+          debugPrint('❌ YouTube playback failed: $e');
+        }
+      }
+
+      // 3. Fallback to Preview URL (30 seconds)
+      debugPrint('⚠️ YouTube failed, trying preview URL...');
       if (track.previewUrl != null && track.previewUrl!.isNotEmpty) {
         debugPrint('🔗 Preview URL: ${track.previewUrl}');
         try {
@@ -251,12 +265,12 @@ class PlayerService {
         }
       }
 
-      // 3. No playback source available - show error
+      // 4. No playback source available - show error
       debugPrint('❌ No audio source found for track: ${track.name}');
       _stateController.add(PlaybackState(
         status: PlayerStatus.error,
         currentTrack: track,
-        errorMessage: 'Откройте Spotify на устройстве или подключите Premium аккаунт.',
+        errorMessage: 'Не удалось найти аудио. Попробуйте другой трек.',
       ));
     } catch (e) {
       debugPrint('❌ Error playing track: $e');
@@ -273,35 +287,65 @@ class PlayerService {
     try {
       final yt = YoutubeExplode();
       try {
-        final searchQuery = '${track.artist} ${track.name} audio';
-        debugPrint('🔍 Searching YouTube for: $searchQuery');
+        // Clean up artist and track names - remove special characters
+        final cleanArtist = _cleanSearchString(track.artist);
+        final cleanName = _cleanSearchString(track.name);
 
-        // Add timeout to prevent long waits
-        final searchResults = await yt.search.search(searchQuery)
-            .timeout(const Duration(seconds: 10));
-        debugPrint('📹 Found ${searchResults.length} YouTube results');
+        // Try multiple search query formats for better results
+        final searchQueries = [
+          '$cleanArtist $cleanName',
+          '$cleanName $cleanArtist',
+          '$cleanArtist - $cleanName official audio',
+          '$cleanName official audio',
+        ];
 
-        if (searchResults.isEmpty) {
-          debugPrint('❌ No YouTube results found');
-          return null;
+        for (final searchQuery in searchQueries) {
+          debugPrint('🔍 Searching YouTube for: $searchQuery');
+
+          try {
+            // Add timeout to prevent long waits
+            final searchResults = await yt.search.search(searchQuery)
+                .timeout(const Duration(seconds: 15));
+            debugPrint('📹 Found ${searchResults.length} YouTube results');
+
+            if (searchResults.isEmpty) {
+              continue; // Try next query format
+            }
+
+            // Try to find a music-related video
+            for (final video in searchResults.take(5)) {
+              final videoId = video.id.value;
+
+              // Skip live streams and very long videos (likely not songs)
+              if (video.duration != null && video.duration!.inMinutes > 15) {
+                continue;
+              }
+
+              debugPrint('🎵 Trying video: ${video.title} (ID: $videoId)');
+
+              try {
+                final manifest = await yt.videos.streamsClient.getManifest(videoId)
+                    .timeout(const Duration(seconds: 15));
+                final audioStream = manifest.audioOnly.withHighestBitrate();
+
+                if (audioStream != null) {
+                  final audioUrl = audioStream.url.toString();
+                  debugPrint('✅ Got YouTube audio URL from: ${video.title}');
+                  return audioUrl;
+                }
+              } catch (e) {
+                debugPrint('⚠️ Failed to get stream for video $videoId: $e');
+                continue; // Try next video
+              }
+            }
+          } catch (e) {
+            debugPrint('⚠️ Search query failed: $searchQuery - $e');
+            continue; // Try next query format
+          }
         }
 
-        final firstVideo = searchResults.first;
-        final videoId = firstVideo.id.value;
-        debugPrint('🎵 Selected video: ${firstVideo.title} (ID: $videoId)');
-
-        final manifest = await yt.videos.streamsClient.getManifest(videoId)
-            .timeout(const Duration(seconds: 10));
-        final audioStream = manifest.audioOnly.withHighestBitrate();
-
-        if (audioStream == null) {
-          debugPrint('❌ No audio stream found for video');
-          return null;
-        }
-
-        final audioUrl = audioStream.url.toString();
-        debugPrint('✅ Got YouTube audio URL: ${audioUrl.substring(0, 50)}...');
-        return audioUrl;
+        debugPrint('❌ No YouTube audio found after trying all queries');
+        return null;
       } finally {
         yt.close();
       }
@@ -312,6 +356,15 @@ class PlayerService {
       debugPrint('❌ YouTube search error: $e');
       return null;
     }
+  }
+
+  /// Clean search string from special characters
+  String _cleanSearchString(String input) {
+    // Remove special characters but keep letters, numbers, and spaces
+    return input
+        .replaceAll(RegExp(r'[^\w\s]'), ' ')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
   }
 
   /// Resume playback

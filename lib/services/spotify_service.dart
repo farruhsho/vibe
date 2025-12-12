@@ -1165,8 +1165,14 @@ class SpotifyService {
 
   /// Fetch audio features for a track from Spotify API
   static Future<AudioFeatures?> getAudioFeatures(String trackId) async {
+    // Skip mock/invalid track IDs
+    if (trackId.isEmpty || trackId.startsWith('mock_')) {
+      return null;
+    }
+
     try {
-      final token = await getClientCredentialsToken();
+      // Use best available token (user token if available, fallback to client credentials)
+      final token = await getBestAvailableToken();
 
       final response = await http.get(
         Uri.parse('https://api.spotify.com/v1/audio-features/$trackId'),
@@ -1178,6 +1184,29 @@ class SpotifyService {
       if (response.statusCode == 200) {
         final data = jsonDecode(response.body);
         return AudioFeaturesModel.fromSpotifyJson(data);
+      } else if (response.statusCode == 403) {
+        // Audio features endpoint might require specific scope or the track doesn't have features
+        debugPrint('⚠️ Audio features not available for track $trackId (403)');
+        return null;
+      } else if (response.statusCode == 404) {
+        // Track not found or no audio features available
+        debugPrint('⚠️ No audio features for track $trackId (404)');
+        return null;
+      } else if (response.statusCode == 401) {
+        // Token expired - clear cache and retry once
+        _cachedClientToken = null;
+        _clientTokenExpiry = null;
+        final newToken = await getBestAvailableToken();
+        final retryResponse = await http.get(
+          Uri.parse('https://api.spotify.com/v1/audio-features/$trackId'),
+          headers: {'Authorization': 'Bearer $newToken'},
+        );
+        if (retryResponse.statusCode == 200) {
+          final data = jsonDecode(retryResponse.body);
+          return AudioFeaturesModel.fromSpotifyJson(data);
+        }
+        debugPrint('⚠️ Audio features fetch failed after retry: ${retryResponse.statusCode}');
+        return null;
       } else {
         debugPrint('Failed to fetch audio features: ${response.statusCode}');
         return null;
@@ -1194,11 +1223,19 @@ class SpotifyService {
   ) async {
     if (trackIds.isEmpty) return {};
 
+    // Filter out mock/invalid track IDs
+    final validIds = trackIds
+        .where((id) => id.isNotEmpty && !id.startsWith('mock_'))
+        .toList();
+
+    if (validIds.isEmpty) return {};
+
     try {
-      final token = await getClientCredentialsToken();
+      // Use best available token
+      final token = await getBestAvailableToken();
 
       // Spotify API allows up to 100 track IDs
-      final ids = trackIds.take(100).join(',');
+      final ids = validIds.take(100).join(',');
 
       final response = await http.get(
         Uri.parse('https://api.spotify.com/v1/audio-features?ids=$ids'),
@@ -1219,6 +1256,28 @@ class SpotifyService {
         }
 
         return features;
+      } else if (response.statusCode == 401) {
+        // Token expired - clear cache and retry once
+        _cachedClientToken = null;
+        _clientTokenExpiry = null;
+        final newToken = await getBestAvailableToken();
+        final retryResponse = await http.get(
+          Uri.parse('https://api.spotify.com/v1/audio-features?ids=$ids'),
+          headers: {'Authorization': 'Bearer $newToken'},
+        );
+        if (retryResponse.statusCode == 200) {
+          final data = jsonDecode(retryResponse.body);
+          final features = <String, AudioFeatures>{};
+          for (var item in (data['audio_features'] as List)) {
+            if (item != null) {
+              final audioFeature = AudioFeaturesModel.fromSpotifyJson(item);
+              features[audioFeature.id] = audioFeature;
+            }
+          }
+          return features;
+        }
+        debugPrint('⚠️ Multiple audio features fetch failed after retry: ${retryResponse.statusCode}');
+        return {};
       } else {
         debugPrint('Failed to fetch audio features: ${response.statusCode}');
         return {};
@@ -1229,49 +1288,73 @@ class SpotifyService {
     }
   }
 
-  /// Search tracks on Spotify - returns only tracks with playable previews
-  static Future<List<Track>> searchTracks(String query, {int limit = 20}) async {
+  /// Search tracks on Spotify
+  /// Returns all tracks, prioritizing those with preview URLs
+  /// Since we have YouTube fallback, tracks without preview can still be played
+  static Future<List<Track>> searchTracks(String query, {int limit = 50}) async {
     try {
-      // Используем Client Credentials token
-      final token = await getClientCredentialsToken();
+      // Use best available token
+      final token = await getBestAvailableToken();
 
       final encodedQuery = Uri.encodeComponent(query);
-      // Ищем больше треков чтобы найти те у которых есть preview
-      // Пробуем разные рынки для лучшего шанса получить preview
-      final markets = ['US', 'GB', 'DE', 'FR', 'JP'];
-      List<Track> allTracksWithPreview = [];
-      
-      for (final market in markets) {
-        if (allTracksWithPreview.length >= limit) break;
-        
-        final response = await http.get(
-          Uri.parse('https://api.spotify.com/v1/search?q=$encodedQuery&type=track&limit=50&market=$market'),
-          headers: {
-            'Authorization': 'Bearer $token',
-          },
+
+      // Search in US market first (best availability)
+      final response = await http.get(
+        Uri.parse('https://api.spotify.com/v1/search?q=$encodedQuery&type=track&limit=$limit&market=US'),
+        headers: {
+          'Authorization': 'Bearer $token',
+        },
+      );
+
+      if (response.statusCode == 200) {
+        final data = jsonDecode(response.body);
+        final items = data['tracks']['items'] as List;
+
+        // Convert all tracks
+        List<Track> allTracks = items
+            .map((item) => TrackModel.fromSpotifyJson(item as Map<String, dynamic>))
+            .toList();
+
+        // Sort: tracks with preview first, then without
+        allTracks.sort((a, b) {
+          final aHasPreview = a.previewUrl != null && a.previewUrl!.isNotEmpty;
+          final bHasPreview = b.previewUrl != null && b.previewUrl!.isNotEmpty;
+          if (aHasPreview && !bHasPreview) return -1;
+          if (!aHasPreview && bHasPreview) return 1;
+          return 0;
+        });
+
+        final withPreview = allTracks.where((t) => t.previewUrl != null && t.previewUrl!.isNotEmpty).length;
+        debugPrint('✅ Найдено ${allTracks.length} треков для "$query" ($withPreview с preview)');
+        return allTracks;
+      } else if (response.statusCode == 401) {
+        // Token expired - clear cache and retry
+        _cachedClientToken = null;
+        _clientTokenExpiry = null;
+        final newToken = await getBestAvailableToken();
+        final retryResponse = await http.get(
+          Uri.parse('https://api.spotify.com/v1/search?q=$encodedQuery&type=track&limit=$limit&market=US'),
+          headers: {'Authorization': 'Bearer $newToken'},
         );
-
-        if (response.statusCode == 200) {
-          final data = jsonDecode(response.body);
+        if (retryResponse.statusCode == 200) {
+          final data = jsonDecode(retryResponse.body);
           final items = data['tracks']['items'] as List;
-
-          for (final item in items) {
-            if (allTracksWithPreview.length >= limit) break;
-            
-            final previewUrl = item['preview_url'];
-            if (previewUrl == null || previewUrl.toString().isEmpty) continue;
-            
-            // Проверяем что этот трек ещё не добавлен
-            final trackId = item['id'] as String;
-            if (allTracksWithPreview.any((t) => t.id == trackId)) continue;
-
-            allTracksWithPreview.add(TrackModel.fromSpotifyJson(item as Map<String, dynamic>));
-          }
+          List<Track> allTracks = items
+              .map((item) => TrackModel.fromSpotifyJson(item as Map<String, dynamic>))
+              .toList();
+          allTracks.sort((a, b) {
+            final aHasPreview = a.previewUrl != null && a.previewUrl!.isNotEmpty;
+            final bHasPreview = b.previewUrl != null && b.previewUrl!.isNotEmpty;
+            if (aHasPreview && !bHasPreview) return -1;
+            if (!aHasPreview && bHasPreview) return 1;
+            return 0;
+          });
+          return allTracks;
         }
+        throw Exception('Search failed after retry: ${retryResponse.statusCode}');
+      } else {
+        throw Exception('Search failed: ${response.statusCode}');
       }
-
-      debugPrint('✅ Найдено ${allTracksWithPreview.length} треков С PREVIEW для "$query"');
-      return allTracksWithPreview;
     } catch (e) {
       debugPrint('❌ Error searching tracks: $e');
       rethrow;
