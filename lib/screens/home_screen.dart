@@ -569,27 +569,31 @@ class _HomeScreenState extends State<HomeScreen> {
           )
         else if (aiTracks.isEmpty)
             SliverFillRemaining(
+              hasScrollBody: false,
               child: Center(
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    Icon(
-                      Icons.music_note,
-                      size: 80,
-                      color: Colors.grey[700],
-                    ),
-                    const SizedBox(height: 16),
-                    const Text(
-                      'Выбери настроение',
-                      style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
-                    ),
-                    const SizedBox(height: 8),
-                    Text(
-                      'Нажми на категорию или кнопку Play\nчтобы начать слушать',
-                      style: TextStyle(fontSize: 14, color: Colors.grey[400]),
-                      textAlign: TextAlign.center,
-                    ),
-                  ],
+                child: Padding(
+                  padding: const EdgeInsets.all(16.0),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        Icons.music_note,
+                        size: 60,
+                        color: Colors.grey[700],
+                      ),
+                      const SizedBox(height: 12),
+                      const Text(
+                        'Выбери настроение',
+                        style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        'Нажми на категорию выше',
+                        style: TextStyle(fontSize: 13, color: Colors.grey[400]),
+                        textAlign: TextAlign.center,
+                      ),
+                    ],
+                  ),
                 ),
               ),
             )
