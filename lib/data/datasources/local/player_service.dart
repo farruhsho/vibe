@@ -237,26 +237,12 @@ class PlayerService {
         return;
       }
 
-      // 2. Play via YouTube (full track, in-app playback)
-      debugPrint('🎵 Trying YouTube Audio...');
-      final youtubeUrl = await _searchYouTubeMusic(track);
-      if (youtubeUrl != null) {
-        try {
-          await _audioPlayer.setUrl(youtubeUrl);
-          await _audioPlayer.play();
-          debugPrint('✅ Playing via YouTube: ${track.name}');
-          return;
-        } catch (e) {
-          debugPrint('❌ YouTube playback failed: $e');
-        }
-      }
-
-      // 3. No playback source available - show error
-      debugPrint('❌ No audio source found for track: ${track.name}');
+      // 2. Spotify не сработал - нужно подключить аккаунт
+      debugPrint('❌ Spotify playback failed - need to connect account');
       _stateController.add(PlaybackState(
         status: PlayerStatus.error,
         currentTrack: track,
-        errorMessage: 'Не удалось найти аудио. Попробуйте другой трек.',
+        errorMessage: 'Подключите Spotify аккаунт в настройках для воспроизведения.',
       ));
     } catch (e) {
       debugPrint('❌ Error playing track: $e');

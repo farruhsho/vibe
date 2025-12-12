@@ -84,65 +84,43 @@ class _HomeScreenState extends State<HomeScreen> {
         loading = false;
       });
 
-      // Автоматически воспроизвести первый трек с preview и установить очередь
+      // Автоматически воспроизвести первый трек через Spotify
       if (tracks.isNotEmpty && mounted) {
-        // Filter tracks with preview URLs
-        final tracksWithPreview = tracks.where(
-          (t) => t.previewUrl != null && t.previewUrl!.isNotEmpty,
-        ).toList();
+        try {
+          final playerService = GetIt.instance<PlayerService>();
+          await playerService.playQueue(tracks, startIndex: 0);
 
-        final tracksWithoutPreview = tracks.length - tracksWithPreview.length;
+          // Set the queue in mini player
+          miniPlayerKey.currentState?.setQueue(tracks, startIndex: 0);
 
-        if (tracksWithPreview.isNotEmpty) {
-          try {
-            await player.stop();
-            await player.setUrl(tracksWithPreview.first.previewUrl!);
+          debugPrint('🎵 Автовоспроизведение: ${tracks.first.name}');
+          debugPrint('🎵 Очередь: ${tracks.length} треков');
 
-            // Set the queue in mini player
-            miniPlayerKey.currentState?.setQueue(tracksWithPreview, startIndex: 0);
-
-            await player.play();
-
-            debugPrint('🎵 Автовоспроизведение: ${tracksWithPreview.first.name}');
-            debugPrint('🎵 Очередь: ${tracksWithPreview.length} треков с preview, ${tracksWithoutPreview} без');
-
-            if (mounted) {
-              String message = '🎵 ${tracks.length} треков';
-              if (tracksWithPreview.isNotEmpty) {
-                message += ' (${tracksWithPreview.length} с превью)';
-              }
-
-              ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(
-                  content: Text(message),
-                  duration: const Duration(seconds: 2),
-                  backgroundColor: const Color(0xFF1DB954),
-                ),
-              );
-            }
-          } catch (e) {
-            debugPrint('⚠️ Ошибка автовоспроизведения: $e');
-            if (mounted) {
-              ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(
-                  content: Text('⚠️ Ошибка: $e'),
-                  backgroundColor: Colors.orange,
-                ),
-              );
-            }
-          }
-        } else {
-          // Все треки без превью, но показываем их всё равно
           if (mounted) {
             ScaffoldMessenger.of(context).showSnackBar(
               SnackBar(
-                content: Text('📱 Найдено ${tracks.length} треков. Нажмите на трек чтобы открыть в Spotify.'),
+                content: Text('🎵 ${tracks.length} треков'),
+                duration: const Duration(seconds: 2),
                 backgroundColor: const Color(0xFF1DB954),
-                duration: const Duration(seconds: 3),
+              ),
+            );
+          }
+        } catch (e) {
+          debugPrint('⚠️ Ошибка автовоспроизведения: $e');
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text('Подключите Spotify для воспроизведения'),
+                backgroundColor: Colors.orange,
                 action: SnackBarAction(
-                  label: 'OK',
-                  onPressed: () {},
+                  label: 'Подключить',
                   textColor: Colors.white,
+                  onPressed: () {
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(builder: (_) => const SpotifyConnectScreen()),
+                    );
+                  },
                 ),
               ),
             );
@@ -171,11 +149,10 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
-  /// Play track using PlayerService (YouTube-first, then preview)
-  /// All playback happens IN-APP - no external Spotify links
+  /// Play track using PlayerService (Spotify Premium)
   void playTrack(Track track) async {
     try {
-      // Use PlayerService for in-app playback (YouTube -> Preview URL)
+      // Use PlayerService for Spotify playback
       final playerService = GetIt.instance<PlayerService>();
       await playerService.play(track);
 
@@ -744,11 +721,7 @@ class _HomeScreenState extends State<HomeScreen> {
               },
             ),
           IconButton(
-            icon: Icon(
-              track.previewUrl != null && track.previewUrl!.isNotEmpty
-                  ? Icons.play_arrow
-                  : Icons.open_in_new,
-            ),
+            icon: const Icon(Icons.play_arrow),
             onPressed: () => playTrack(track),
           ),
         ],

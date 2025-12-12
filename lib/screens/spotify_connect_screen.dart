@@ -1,20 +1,20 @@
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
+import '../core/constants/app_constants.dart';
 
 class SpotifyConnectScreen extends StatelessWidget {
   const SpotifyConnectScreen({super.key});
 
   Future<void> _connectSpotify(BuildContext context) async {
-    const clientId = '0c4284170a4f4c68a4834dc317e6bd11';
-    const redirectUri = 'vibe://spotify-callback';
-    const scopes = 'user-read-private user-read-email user-library-read user-top-read';
+    // Use scopes from AppConstants - includes streaming and playback control
+    final scopes = AppConstants.spotifyScopes.join(' ');
 
     final authUrl = Uri.parse(
       'https://accounts.spotify.com/authorize?'
-      'client_id=$clientId&'
+      'client_id=${AppConstants.spotifyClientId}&'
       'response_type=code&'
-      'redirect_uri=$redirectUri&'
-      'scope=$scopes',
+      'redirect_uri=${Uri.encodeComponent(AppConstants.spotifyRedirectUri)}&'
+      'scope=${Uri.encodeComponent(scopes)}',
     );
 
     try {
@@ -90,7 +90,7 @@ class SpotifyConnectScreen extends StatelessWidget {
 
               // Description
               Text(
-                'Получите полный доступ к поиску музыки и персонализированным рекомендациям',
+                'Подключите Premium аккаунт для воспроизведения музыки прямо в приложении',
                 style: TextStyle(
                   color: Colors.grey[400],
                   fontSize: 16,
@@ -102,6 +102,12 @@ class SpotifyConnectScreen extends StatelessWidget {
 
               // Features
               _buildFeature(
+                icon: Icons.play_circle_filled,
+                title: 'Воспроизведение',
+                description: 'Полный контроль через Spotify Premium',
+              ),
+              const SizedBox(height: 20),
+              _buildFeature(
                 icon: Icons.search,
                 title: 'Поиск музыки',
                 description: 'Миллионы треков в вашем распоряжении',
@@ -111,12 +117,6 @@ class SpotifyConnectScreen extends StatelessWidget {
                 icon: Icons.favorite,
                 title: 'Избранное',
                 description: 'Синхронизация с вашей библиотекой',
-              ),
-              const SizedBox(height: 20),
-              _buildFeature(
-                icon: Icons.analytics,
-                title: 'Аналитика',
-                description: 'Подробная статистика прослушиваний',
               ),
               const SizedBox(height: 48),
 
