@@ -68,9 +68,9 @@ class ConnectSpotify extends AuthEvent {
 /// Handle OAuth callback
 class HandleSpotifyCallback extends AuthEvent {
   final String code;
-  final String state;
+  final String? state;
 
-  const HandleSpotifyCallback({required this.code, required this.state});
+  const HandleSpotifyCallback({required this.code, this.state});
 
   @override
   List<Object?> get props => [code, state];
@@ -187,7 +187,7 @@ class AuthBloc extends Bloc<AuthEvent, AuthState> {
         if (callbackData.isSuccess) {
           add(HandleSpotifyCallback(
             code: callbackData.code!,
-            state: callbackData.state!,
+            state: callbackData.state,
           ));
         } else if (callbackData.isError) {
           debugPrint('OAuth error: ${callbackData.error}');
@@ -344,7 +344,7 @@ class AuthBloc extends Bloc<AuthEvent, AuthState> {
       debugPrint('Spotify callback error: $e');
       emit(state.copyWith(
         isLoading: false,
-        errorMessage: 'Failed to connect Spotify account',
+        errorMessage: 'Ошибка подключения Spotify: ${e.toString().replaceAll('Exception: ', '')}',
       ));
     }
   }

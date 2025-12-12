@@ -1,63 +1,51 @@
 import 'package:flutter/material.dart';
-import 'package:url_launcher/url_launcher.dart';
-import '../core/constants/app_constants.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
+import '../presentation/blocs/auth/auth_bloc.dart';
 
 class SpotifyConnectScreen extends StatelessWidget {
   const SpotifyConnectScreen({super.key});
 
-  Future<void> _connectSpotify(BuildContext context) async {
-    // Use scopes from AppConstants - includes streaming and playback control
-    final scopes = AppConstants.spotifyScopes.join(' ');
-
-    final authUrl = Uri.parse(
-      'https://accounts.spotify.com/authorize?'
-      'client_id=${AppConstants.spotifyClientId}&'
-      'response_type=code&'
-      'redirect_uri=${Uri.encodeComponent(AppConstants.spotifyRedirectUri)}&'
-      'scope=${Uri.encodeComponent(scopes)}',
-    );
-
-    try {
-      if (await canLaunchUrl(authUrl)) {
-        await launchUrl(authUrl, mode: LaunchMode.externalApplication);
-      } else {
-        if (context.mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text('Не удалось открыть Spotify авторизацию'),
-              backgroundColor: Colors.red,
-            ),
-          );
-        }
-      }
-    } catch (e) {
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Ошибка: $e'),
-            backgroundColor: Colors.red,
-          ),
-        );
-      }
-    }
+  void _connectSpotify(BuildContext context) {
+    // Use AuthBloc's ConnectSpotify event for proper PKCE OAuth flow
+    context.read<AuthBloc>().add(const ConnectSpotify());
   }
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: const Color(0xFF121212),
-      appBar: AppBar(
-        backgroundColor: const Color(0xFF1E1E1E),
-        title: const Text('Подключить Spotify'),
-        leading: IconButton(
-          icon: const Icon(Icons.arrow_back),
-          onPressed: () => Navigator.pop(context),
+    return BlocListener<AuthBloc, AuthState>(
+      listener: (context, state) {
+        if (state.isSpotifyConnected) {
+          // Successfully connected - go back
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Spotify успешно подключен!'),
+              backgroundColor: Color(0xFF1DB954),
+            ),
+          );
+          Navigator.pop(context);
+        } else if (state.hasError) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(state.errorMessage ?? 'Ошибка подключения'),
+              backgroundColor: Colors.red,
+            ),
+          );
+        }
+      },
+      child: Scaffold(
+        backgroundColor: const Color(0xFF121212),
+        appBar: AppBar(
+          backgroundColor: const Color(0xFF1E1E1E),
+          title: const Text('Подключить Spotify'),
+          leading: IconButton(
+            icon: const Icon(Icons.arrow_back),
+            onPressed: () => Navigator.pop(context),
+          ),
         ),
-      ),
-      body: SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.all(24.0),
-          child: Column(
+        body: SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.all(24.0),
+            child: Column(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
               // Spotify Logo
@@ -166,6 +154,7 @@ class SpotifyConnectScreen extends StatelessWidget {
             ],
           ),
         ),
+      ),
       ),
     );
   }

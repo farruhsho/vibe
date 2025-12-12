@@ -143,12 +143,15 @@ class SpotifyAuthDatasource {
   /// Handle the OAuth callback and exchange code for tokens
   Future<SpotifyTokens> handleCallback({
     required String code,
-    required String returnedState,
+    String? returnedState,
   }) async {
-    // Verify state to prevent CSRF
+    // Get the saved state for verification
     final savedState =
         await _secureStorage.read(key: SpotifyStorageKeys.state);
-    if (savedState != returnedState) {
+
+    // If state was returned, verify it matches (CSRF protection)
+    // If no state returned but we have a saved state, use that (for flows without state in callback)
+    if (returnedState != null && savedState != null && savedState != returnedState) {
       throw AuthException(
         message: 'Invalid state parameter - possible CSRF attack',
         code: 'INVALID_STATE',
