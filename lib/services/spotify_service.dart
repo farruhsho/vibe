@@ -1289,8 +1289,7 @@ class SpotifyService {
   }
 
   /// Search tracks on Spotify
-  /// Returns all tracks, prioritizing those with preview URLs
-  /// Since we have YouTube fallback, tracks without preview can still be played
+  /// All tracks are playable via YouTube in-app
   static Future<List<Track>> searchTracks(String query, {int limit = 50}) async {
     try {
       // Use best available token
@@ -1311,21 +1310,11 @@ class SpotifyService {
         final items = data['tracks']['items'] as List;
 
         // Convert all tracks
-        List<Track> allTracks = items
+        final allTracks = items
             .map((item) => TrackModel.fromSpotifyJson(item as Map<String, dynamic>))
             .toList();
 
-        // Sort: tracks with preview first, then without
-        allTracks.sort((a, b) {
-          final aHasPreview = a.previewUrl != null && a.previewUrl!.isNotEmpty;
-          final bHasPreview = b.previewUrl != null && b.previewUrl!.isNotEmpty;
-          if (aHasPreview && !bHasPreview) return -1;
-          if (!aHasPreview && bHasPreview) return 1;
-          return 0;
-        });
-
-        final withPreview = allTracks.where((t) => t.previewUrl != null && t.previewUrl!.isNotEmpty).length;
-        debugPrint('✅ Найдено ${allTracks.length} треков для "$query" ($withPreview с preview)');
+        debugPrint('✅ Найдено ${allTracks.length} треков для "$query"');
         return allTracks;
       } else if (response.statusCode == 401) {
         // Token expired - clear cache and retry
@@ -1339,16 +1328,9 @@ class SpotifyService {
         if (retryResponse.statusCode == 200) {
           final data = jsonDecode(retryResponse.body);
           final items = data['tracks']['items'] as List;
-          List<Track> allTracks = items
+          final allTracks = items
               .map((item) => TrackModel.fromSpotifyJson(item as Map<String, dynamic>))
               .toList();
-          allTracks.sort((a, b) {
-            final aHasPreview = a.previewUrl != null && a.previewUrl!.isNotEmpty;
-            final bHasPreview = b.previewUrl != null && b.previewUrl!.isNotEmpty;
-            if (aHasPreview && !bHasPreview) return -1;
-            if (!aHasPreview && bHasPreview) return 1;
-            return 0;
-          });
           return allTracks;
         }
         throw Exception('Search failed after retry: ${retryResponse.statusCode}');

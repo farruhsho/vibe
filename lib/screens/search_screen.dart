@@ -431,33 +431,11 @@ class _SearchScreenState extends State<SearchScreen> {
         trailing: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            // Показываем индикатор источника воспроизведения
-            if (track.previewUrl == null || track.previewUrl!.isEmpty)
-              Tooltip(
-                message: 'Воспроизведение через YouTube',
-                child: Icon(
-                  Icons.play_circle_outline,
-                  color: Colors.red[400],
-                  size: 16,
-                ),
-              )
-            else
-              const Tooltip(
-                message: 'Preview 30 сек',
-                child: Icon(
-                  Icons.music_note,
-                  color: Color(0xFF1DB954),
-                  size: 16,
-                ),
-              ),
-            const SizedBox(width: 4),
             IconButton(
               icon: const Icon(Icons.play_circle_filled),
               color: const Color(0xFF1DB954),
-              iconSize: 32,
-              tooltip: track.previewUrl != null && track.previewUrl!.isNotEmpty
-                  ? 'Preview (30 сек)'
-                  : 'Воспроизвести через YouTube',
+              iconSize: 36,
+              tooltip: 'Воспроизвести',
               onPressed: () => _playTrack(track),
             ),
             IconButton(

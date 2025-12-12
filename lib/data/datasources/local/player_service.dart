@@ -206,7 +206,7 @@ class PlayerService {
     if (tracks.isEmpty) return;
 
     _queue.clear();
-    _queue.addAll(tracks.where((t) => t.hasPreview));
+    _queue.addAll(tracks); // Include all tracks - YouTube can play any track
     _currentIndex = startIndex.clamp(0, _queue.length - 1);
 
     if (_queue.isNotEmpty) {
@@ -215,7 +215,7 @@ class PlayerService {
   }
 
   /// Load and play a track
-  /// Priority: 1. Spotify Web API (controls user's Spotify) -> 2. Preview URL (30s)
+  /// Priority: 1. Spotify Web API (Premium required) -> 2. YouTube Audio (full track)
   Future<void> _loadAndPlay(Track track) async {
     debugPrint('▶️ Loading track: ${track.name} by ${track.artist}');
     _currentTrack = track;
@@ -237,7 +237,7 @@ class PlayerService {
         return;
       }
 
-      // 2. Try YouTube Music (full track playback)
+      // 2. Play via YouTube (full track, in-app playback)
       debugPrint('🎵 Trying YouTube Audio...');
       final youtubeUrl = await _searchYouTubeMusic(track);
       if (youtubeUrl != null) {
@@ -251,21 +251,7 @@ class PlayerService {
         }
       }
 
-      // 3. Fallback to Preview URL (30 seconds)
-      debugPrint('⚠️ YouTube failed, trying preview URL...');
-      if (track.previewUrl != null && track.previewUrl!.isNotEmpty) {
-        debugPrint('🔗 Preview URL: ${track.previewUrl}');
-        try {
-          await _audioPlayer.setUrl(track.previewUrl!);
-          await _audioPlayer.play();
-          debugPrint('✅ Playing preview (30s): ${track.name} by ${track.artist}');
-          return;
-        } catch (e) {
-          debugPrint('❌ Preview playback failed: $e');
-        }
-      }
-
-      // 4. No playback source available - show error
+      // 3. No playback source available - show error
       debugPrint('❌ No audio source found for track: ${track.name}');
       _stateController.add(PlaybackState(
         status: PlayerStatus.error,
@@ -451,10 +437,8 @@ class PlayerService {
 
   /// Add track to end of queue
   void addToQueue(Track track) {
-    if (track.hasPreview) {
-      _queue.add(track);
-      _emitState();
-    }
+    _queue.add(track);
+    _emitState();
   }
 
   /// Remove track from queue
